@@ -68,7 +68,7 @@ pattern: read from raw or clean, write Parquet to clean, print checks at the end
 | MTA Subway Hourly Ridership 2017 to 2019 | data.ny.gov | t69i-h2me | |
 | MTA Subway Hourly Ridership 2020 to 2024 | data.ny.gov | wujg-7c2s | |
 | MTA Subway Hourly Ridership 2025 onward | data.ny.gov | 5wq4-mkjj | |
-| MTA Subway Stations and Complexes | data.ny.gov | 5f5g-n3cz | Station coordinates and complex ids |
+| MTA Subway Stations and Complexes | data.ny.gov | 5f5g-n3cz | One row per complex (445): complex_id, stop_name, display_name, constituent_station_names, latitude, longitude |
 
 Per-ride analysis covers 2017 onward because hourly ridership starts in 2017.
 Crime counts alone can go back further for the history view.
@@ -88,7 +88,19 @@ Crime counts alone can go back further for the history view.
 - NYPD `station_name` merges different stations (for example "125 STREET" is
   four separate stations on different lines). Never match stations by name.
   Match by latitude and longitude to the nearest MTA station.
-- Coordinates appear to point at the station rather than the exact spot.
+- Coordinates appear to point at the station rather than the exact spot, but
+  about 130 points are shared defaults (transit district offices and
+  placeholders), each carrying many unrelated station names. One Manhattan
+  point carries 19 names; four Jamaica F stations share one point 2.4 km
+  away. Coordinates alone matched Columbus Circle crimes to 50 St.
+- NYPD names are often outdated (PACIFIC STREET, BROADWAY-EAST NEW YORK,
+  LAWRENCE STREET, JAY STREET-BOROUGH HALL) or generic (86 STREET is seven
+  stations). Names alone are not enough either.
+- Station matching (scripts/match_stations.py) therefore uses two passes:
+  trusted coordinates plus names first, then votes learned from those
+  matches (same name and transit district) for crimes at default points.
+  Unclear cases are left unresolved rather than guessed. Hand-checked
+  exceptions live in config/station_overrides.csv, each with a reason.
 - Murder (ky_cd 101) does not appear in subway premise rows at all. Homicides
   are effectively missing from this data. State this as a limitation.
 - Fare evasion (343) was near zero through 2023, then about 11,000 to 14,000 a
@@ -107,6 +119,11 @@ Crime counts alone can go back further for the history view.
 - Hourly ridership starts on 2017-01-13, not 2017-01-01. The fetch script
   looks this up from the API.
 - macOS python.org Python lacks CA certificates. Use certifi for SSL contexts.
+- Socrata JSON omits a key entirely when its value is empty, so checking the
+  first row does not prove every row has a field. Read fields with .get().
+- Checks must test whether a result is useful, not only that row counts
+  match. match_stations.py stops if no stations load or more than 15% of
+  crimes are unresolved.
 - Recent DuckDB: relations have no `.fetchone()`. Use `.fetchall()[0][0]`.
   `QUALIFY` cannot be combined with `GROUP BY ALL`; list group columns.
 
@@ -123,7 +140,9 @@ Crime counts alone can go back further for the history view.
      (criminal mischief, arson), fraud, forgery, burglary, stolen property.
 2. Exposure = MTA entries per station per hour of week per year. Risk is
    reported as incidents per million entries.
-3. Station matching by nearest coordinates, never by name.
+3. Station matching combines coordinates and names (see quirks above), never
+   either alone. Unresolved crimes count in citywide totals but are not
+   assigned to any station. Only complexes with ridership are candidates.
 4. Crime and ridership always use the same time window. The ridership cutoff is
    read from the latest date in data/clean/incidents.parquet, and the join step
    starts both at the first ridership day (2017-01-13), dropping earlier crimes.
@@ -152,6 +171,13 @@ Crime counts alone can go back further for the history view.
   timestamps, 2017-01-01 to 2026-09-30, serious tier 10,185.
 - Victim crimes per year: about 6,000 to 7,000 in normal years, lower in 2020
   and 2021.
+- data/raw/ridership: 514 weekly files (--verify), no missing days except
+  before 2017-01-13 (--coverage), 34,871,263 station-hours, 426 station
+  complexes, 2017-01-13 00:00 to 2026-09-30 23:00, about 12.1 billion entries.
+- The full grid would be 426 x 24 x 3,548 days = about 36.3 million
+  station-hours, so about 4% of station-hours are absent (likely zero-entry
+  hours, the 2020 to 2021 overnight closures, and stations closed or not yet
+  open). Absent means zero entries, not missing data; handle in the join.
 If a rebuild differs a lot from these, investigate before moving on.
 
 ## Known limitations (must appear in the write-up)
@@ -164,6 +190,6 @@ If a rebuild differs a lot from these, investigate before moving on.
 
 ## Status
 Update this line as steps finish.
-Done: fetch, inspect, clean complaints. In progress: fetch ridership.
+Done: fetch, inspect, clean complaints; fetch and verify ridership.
 Next: station matching by coordinates, join crime with ridership, Pandera
 checks, model, backtest, frontend, GitHub Actions.
