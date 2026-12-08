@@ -1,0 +1,20 @@
+[project]
+name = "subway-risk"
+version = "0.1.0"
+description = "Add your description here"
+readme = "README.md"
+authors = [
+    { name = "ishaan1911", email = "ishaanparekh33@gmail.com" }
+]
+requires-python = ">=3.14"
+dependencies = [
+    "certifi>=2026.11.20",
+    "duckdb>=2.0.1",
+]
+
+[project.scripts]
+subway-risk = "subway_risk:main"
+
+[build-system]
+requires = ["uv_build>=0.13.13,<0.14.0"]
+build-backend = "uv_build"
