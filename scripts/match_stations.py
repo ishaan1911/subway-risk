@@ -23,10 +23,13 @@ Pass 1, trustworthy coordinates (most crimes):
 Pass 2, default coordinates (and anything pass 1 could not place):
   Learn from pass 1. Each pass-1 match is a vote: this NYPD name, in this
   transit district, means this complex. Use the votes for the same name and
-  district, then the same name anywhere, then a name that matches exactly
-  one complex in the city. If none of that is clear, the crime is
-  "unresolved": it still counts in system-wide totals, but it is not
-  assigned to any station. A guess would be worse than no answer.
+  district, then the same name anywhere, and share each crime across the
+  voted complexes in proportion to the votes (a "145 STREET" crime counts
+  0.69 at 145 St (1), 0.21 at 145 St (A C B D) and so on). Otherwise use a
+  name that matches exactly one complex in the city. If none of that
+  works, the crime is "unresolved": it still counts in system-wide totals,
+  but it is not assigned to any station. A guess would be worse than no
+  answer.
 
 The MTA list has one row per station complex, with one coordinate point
 and every name the complex has gone by. Only complexes that exist in the
@@ -75,7 +78,6 @@ CLOSE_NAME = 0.5       # partial name match needed for rule 1b
 GOOD_NAME = 0.6        # name match needed for rule 1c
 DISTANCE_ONLY_M = 300  # rule 1d: a station this close is trusted without a name
 DEFAULT_POINT_KM = 0.5 # a point farther than this from every station is a default
-VOTE_SHARE = 0.6       # pass 2: the top complex needs this share of the votes
 MAX_UNRESOLVED = 0.15  # stop the build if more crimes than this cannot be placed
 
 
@@ -282,35 +284,32 @@ def pass_one(g: dict, stations: list[dict], city_names: dict, by_complex: dict) 
 
 
 def pass_two(g: dict, votes_nd: dict, votes_n: dict, city_names: dict, by_complex: dict) -> dict:
-    def top(counter: Counter) -> str | None:
-        if not counter:
-            return None
-        cid, n = counter.most_common(1)[0]
-        return cid if n / sum(counter.values()) >= VOTE_SHARE else None
-
-    cid = top(votes_nd.get((g["name"], g["district"]), Counter()))
+    """Crimes at default points. The votes from pass 1 say how this NYPD name
+    (in this transit district) splits across complexes, and each crime is
+    shared out in those proportions. Giving everything to the majority
+    complex inflated it and made its siblings look unrealistically safe
+    (145 St (1) took all of 140 such crimes while 145 St (A C B D) got none)."""
+    counter = votes_nd.get((g["name"], g["district"]))
     method = "learned_name_district"
-    if cid is None:
-        cid = top(votes_n.get(g["name"], Counter()))
+    if not counter:
+        counter = votes_n.get(g["name"])
         method = "learned_name"
-    if cid is None:
+    if counter:
+        total = sum(counter.values())
+        shares = [(cid, n / total) for cid, n in counter.most_common()]
+    else:
         score, complexes = city_names[g["name"]]
         if score >= GOOD_NAME and len(complexes) == 1:
-            cid = next(iter(complexes))
-            method = "unique_name"
-    if cid is None:
-        return {"complex_id": None, "mta_stop_name": None, "mta_routes": None,
-                "distance_m": None, "name_score": None, "method": "unresolved"}
-    s = by_complex[cid]
+            shares, method = [(next(iter(complexes)), 1.0)], "unique_name"
+        else:
+            shares, method = [(None, 1.0)], "unresolved"
     # The NYPD point is not the real location here, so no distance is reported.
-    return {"complex_id": cid, "mta_stop_name": s["stop_name"], "mta_routes": s["routes"],
-            "distance_m": None, "name_score": None, "method": method}
+    return {"shares": shares, "distance_m": None, "name_score": None, "method": method}
 
 
 def result(s: dict, d: float, sc: float | None, method: str) -> dict:
-    return {"complex_id": s["complex_id"], "mta_stop_name": s["stop_name"], "mta_routes": s["routes"],
-            "distance_m": round(d, 1), "name_score": None if sc is None else round(sc, 2),
-            "method": method}
+    return {"shares": [(s["complex_id"], 1.0)], "distance_m": round(d, 1),
+            "name_score": None if sc is None else round(sc, 2), "method": method}
 
 
 def main() -> None:
@@ -354,16 +353,17 @@ def main() -> None:
             g.update(result(s, d or 0, None, "override"))
             if g["default_point"]:
                 g["distance_m"] = None
-            votes_nd[(g["name"], g["district"])][g["complex_id"]] += g["crimes"]
-            votes_n[g["name"]][g["complex_id"]] += g["crimes"]
+            votes_nd[(g["name"], g["district"])][overrides[g["name"]]] += g["crimes"]
+            votes_n[g["name"]][overrides[g["name"]]] += g["crimes"]
             continue
         m = None if g["default_point"] else pass_one(g, stations, city_names, by_complex)
         if m is None:
             pending.append(g)
             continue
         g.update(m)
-        votes_nd[(g["name"], g["district"])][m["complex_id"]] += g["crimes"]
-        votes_n[g["name"]][m["complex_id"]] += g["crimes"]
+        cid = m["shares"][0][0]
+        votes_nd[(g["name"], g["district"])][cid] += g["crimes"]
+        votes_n[g["name"]][cid] += g["crimes"]
 
     for g in pending:
         g.update(pass_two(g, votes_nd, votes_n, city_names, by_complex))
@@ -378,23 +378,34 @@ def main() -> None:
         )
 
     MAPPING_OUT.parent.mkdir(parents=True, exist_ok=True)
-    rows = [{k: g[k] for k in ("name", "district", "lat", "lon", "crimes", "default_point", "complex_id",
-                               "mta_stop_name", "mta_routes", "distance_m", "name_score", "method")}
-            for g in groups]
+    # One row per (location, complex) with the share of each crime that goes
+    # there. Most locations have a single complex with weight 1.
+    rows = []
+    for g in groups:
+        for cid, weight in g["shares"]:
+            st = by_complex.get(cid) if cid else None
+            rows.append({
+                "name": g["name"], "district": g["district"], "lat": g["lat"], "lon": g["lon"],
+                "crimes": g["crimes"], "default_point": g["default_point"], "complex_id": cid,
+                "mta_stop_name": st["stop_name"] if st else None, "mta_routes": st["routes"] if st else None,
+                "weight": weight, "distance_m": g["distance_m"], "name_score": g["name_score"],
+                "method": g["method"],
+            })
     tmp = MAPPING_OUT.with_suffix(".json")
     tmp.write_text(json.dumps(rows))
     con.sql(f"""
         COPY (SELECT * FROM read_json('{tmp}', columns = {{
             name: 'VARCHAR', district: 'VARCHAR', lat: 'DOUBLE', lon: 'DOUBLE', crimes: 'BIGINT',
             default_point: 'BOOLEAN', complex_id: 'VARCHAR', mta_stop_name: 'VARCHAR',
-            mta_routes: 'VARCHAR', distance_m: 'DOUBLE', name_score: 'DOUBLE', method: 'VARCHAR'
+            mta_routes: 'VARCHAR', weight: 'DOUBLE', distance_m: 'DOUBLE', name_score: 'DOUBLE',
+            method: 'VARCHAR'
         }})) TO '{MAPPING_OUT}' (FORMAT parquet)
     """)
     tmp.unlink()
 
     con.sql(f"""
         COPY (
-            SELECT i.*, m.complex_id, m.mta_stop_name, m.mta_routes, m.distance_m,
+            SELECT i.*, m.complex_id, m.mta_stop_name, m.mta_routes, m.weight, m.distance_m,
                    m.name_score, m.method AS match_method, m.default_point
             FROM read_parquet('{INCIDENTS}') i
             JOIN read_parquet('{MAPPING_OUT}') m
@@ -416,48 +427,47 @@ def checks(con: duckdb.DuckDBPyConnection) -> None:
         print(f"\n=== {title} ===")
         con.sql(query).show(max_rows=rows, max_width=220)
 
-    show("Every crime kept exactly once?", f"""
+    # A crime can be shared across complexes, so counts are sums of weights.
+    show("Every crime kept exactly once? (weights per crime must add up to 1)", f"""
+        WITH per_crime AS (SELECT complaint_id, SUM(weight) AS w FROM {t} GROUP BY 1)
         SELECT (SELECT COUNT(*) FROM read_parquet('{INCIDENTS}')) AS incidents_in,
-               COUNT(*) AS rows_out, COUNT(DISTINCT complaint_id) AS distinct_ids
-        FROM {t}
+               COUNT(*) AS distinct_ids,
+               COUNT(*) FILTER (WHERE abs(w - 1) > 1e-9) AS weights_not_one,
+               (SELECT COUNT(*) FROM {t}) AS rows_out
+        FROM per_crime
     """)
 
     show("How was each crime matched?", f"""
-        SELECT match_method, default_point, COUNT(*) AS crimes,
-               ROUND(100.0 * COUNT(*) / SUM(COUNT(*)) OVER (), 1) AS pct,
+        SELECT match_method, default_point, ROUND(SUM(weight)) AS crimes,
+               ROUND(100.0 * SUM(weight) / SUM(SUM(weight)) OVER (), 1) AS pct,
                ROUND(quantile_cont(distance_m, 0.5)) AS median_m,
                ROUND(quantile_cont(distance_m, 0.9)) AS p90_m
         FROM {t} GROUP BY ALL ORDER BY crimes DESC
     """)
 
+    show("Generic names now shared across siblings (2022 to 2024)", f"""
+        SELECT nypd_station_name, mta_stop_name, mta_routes, ROUND(SUM(weight), 1) AS crimes
+        FROM {t}
+        WHERE nypd_station_name IN ('145 STREET', 'CANAL STREET', '50 STREET', '86 STREET')
+          AND year(occurred_at) BETWEEN 2022 AND 2024
+        GROUP BY ALL ORDER BY nypd_station_name, crimes DESC
+    """, rows=30)
+
     show("Known hard cases", f"""
-        SELECT nypd_station_name, mta_stop_name, mta_routes, match_method, COUNT(*) AS crimes
+        SELECT nypd_station_name, mta_stop_name, mta_routes, match_method, ROUND(SUM(weight), 1) AS crimes
         FROM {t}
         WHERE nypd_station_name IN (
             '59 ST.-COLUMBUS CIRCLE', 'JAY STREET-BOROUGH HALL', '45 ROAD-COURT HOUSE SQUARE',
             '149 ST.-GRAND CONCOURSE', 'VAN WYCK BLVD.-BRIARWOOD', '179 ST.-JAMAICA',
-            'PACIFIC STREET', 'FLATBUSH AVE.-BROOKLYN COLLEGE', 'PELHAM BAY PARK')
+            'PACIFIC STREET', 'PELHAM BAY PARK')
         GROUP BY ALL ORDER BY nypd_station_name, crimes DESC
     """, rows=40)
-
-    show("Generic names: does '86 STREET' spread across the right stations?", f"""
-        SELECT transit_district, mta_stop_name, mta_routes, match_method, COUNT(*) AS crimes
-        FROM {t} WHERE nypd_station_name = '86 STREET'
-        GROUP BY ALL ORDER BY transit_district, crimes DESC
-    """, rows=30)
 
     show("REVIEW: unresolved, by NYPD name (counted citywide, not at any station)", f"""
         SELECT nypd_station_name, transit_district, COUNT(*) AS crimes
         FROM {t} WHERE match_method = 'unresolved'
         GROUP BY ALL ORDER BY crimes DESC
-    """, rows=30)
-
-    show("REVIEW: distance-only matches (no name evidence)", f"""
-        SELECT nypd_station_name, mta_stop_name, mta_routes, COUNT(*) AS crimes,
-               ROUND(AVG(distance_m)) AS avg_m, MAX(name_score) AS name_score
-        FROM {t} WHERE match_method = 'distance_only'
-        GROUP BY ALL ORDER BY crimes DESC
-    """, rows=30)
+    """, rows=20)
 
 
 if __name__ == "__main__":

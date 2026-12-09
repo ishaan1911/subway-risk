@@ -56,10 +56,30 @@ def main() -> None:
     ]
     tmp = Path(STATIONS_OUT).with_suffix(".json")
     tmp.write_text(json.dumps(stations))
+    # Two reliability flags per station, for the website and the write-up:
+    # - pct_from_default_points: share of its crimes placed by votes rather than
+    #   by its own coordinates (shared with sibling stations). High = less certain.
+    # - avg_yearly_entries: very low entries (for example Broad Channel, a
+    #   transfer point where few people enter) make the per-entry rate overstate
+    #   risk for people passing through.
     con.sql(f"""
         COPY (
-            SELECT s.* FROM read_json('{tmp}') s
-            WHERE s.complex_id IN (SELECT DISTINCT station_complex_id FROM read_parquet('{RIDERSHIP}'))
+            WITH flags AS (
+                SELECT complex_id,
+                       ROUND(100.0 * SUM(weight) FILTER (WHERE default_point) / SUM(weight), 1)
+                           AS pct_from_default_points
+                FROM read_parquet('{MATCHED}') WHERE complex_id IS NOT NULL GROUP BY 1
+            ),
+            riders AS (
+                SELECT station_complex_id AS complex_id,
+                       SUM(entries) / COUNT(DISTINCT year(hour_start)) AS avg_yearly_entries
+                FROM read_parquet('{RIDERSHIP}') GROUP BY 1
+            )
+            SELECT s.*, coalesce(f.pct_from_default_points, 0) AS pct_from_default_points,
+                   ROUND(r.avg_yearly_entries) AS avg_yearly_entries
+            FROM read_json('{tmp}') s
+            JOIN riders r USING (complex_id)
+            LEFT JOIN flags f USING (complex_id)
         ) TO '{STATIONS_OUT}' (FORMAT parquet)
     """)
     tmp.unlink()
@@ -82,8 +102,8 @@ def main() -> None:
                        year(occurred_at)      AS year,
                        dayofweek(occurred_at) AS dow,
                        hour(occurred_at)      AS hour,
-                       COUNT(*)                               AS crimes,
-                       COUNT(*) FILTER (WHERE tier = 'serious') AS serious
+                       SUM(weight)                                 AS crimes,
+                       SUM(weight) FILTER (WHERE tier = 'serious') AS serious
                 FROM read_parquet('{MATCHED}')
                 WHERE complex_id IS NOT NULL
                   AND occurred_at >= '{start}' AND occurred_at < '{end}'
@@ -100,8 +120,8 @@ def main() -> None:
             SELECT
                 g.complex_id, g.year, g.dow, g.hour,
                 coalesce(r.entries, 0)::DOUBLE AS entries,
-                coalesce(c.crimes, 0)   AS crimes,
-                coalesce(c.serious, 0)  AS serious,
+                coalesce(c.crimes, 0)::DOUBLE  AS crimes,   -- can be fractional: shared crimes
+                coalesce(c.serious, 0)::DOUBLE AS serious,
                 g.year IN {PANDEMIC_YEARS} AS pandemic_year
             FROM grid g
             LEFT JOIN riders r USING (complex_id, year, dow, hour)
@@ -121,11 +141,11 @@ def checks(con: duckdb.DuckDBPyConnection, start, end) -> None:
 
     show("Do the totals reconcile?", f"""
         SELECT
-            (SELECT COUNT(*) FROM read_parquet('{MATCHED}')
+            (SELECT ROUND(SUM(weight), 3) FROM read_parquet('{MATCHED}')
               WHERE complex_id IS NOT NULL AND occurred_at >= '{start}' AND occurred_at < '{end}')
                                                     AS placed_crimes_in_window,
-            (SELECT SUM(crimes) FROM {t})           AS crimes_in_table,
-            (SELECT COUNT(*) FROM read_parquet('{MATCHED}') WHERE occurred_at < '{start}')
+            (SELECT ROUND(SUM(crimes), 3) FROM {t}) AS crimes_in_table,
+            (SELECT COUNT(DISTINCT complaint_id) FROM read_parquet('{MATCHED}') WHERE occurred_at < '{start}')
                                                     AS dropped_before_window,
             (SELECT COUNT(*) FROM read_parquet('{MATCHED}')
               WHERE complex_id IS NULL AND occurred_at >= '{start}')
@@ -138,7 +158,7 @@ def checks(con: duckdb.DuckDBPyConnection, start, end) -> None:
     """)
 
     show("Crimes in cells with zero recorded entries (rate would be infinite)", f"""
-        SELECT pandemic_year, COUNT(*) AS cells, SUM(crimes) AS crimes,
+        SELECT pandemic_year, COUNT(*) AS cells, ROUND(SUM(crimes), 1) AS crimes,
                ROUND(100.0 * SUM(crimes) / (SELECT SUM(crimes) FROM {t}), 2) AS pct_of_crimes
         FROM {t} WHERE entries = 0 AND crimes > 0
         GROUP BY 1 ORDER BY 1
@@ -153,8 +173,8 @@ def checks(con: duckdb.DuckDBPyConnection, start, end) -> None:
         )
         SELECT t.year,
                ROUND(SUM(entries) / 1e6)                                   AS million_entries,
-               SUM(crimes) + coalesce(ANY_VALUE(u.n), 0)                   AS crimes_incl_unresolved,
-               SUM(serious)                                                AS serious,
+               ROUND(SUM(crimes) + coalesce(ANY_VALUE(u.n), 0))            AS crimes_incl_unresolved,
+               ROUND(SUM(serious))                                         AS serious,
                ROUND((SUM(crimes) + coalesce(ANY_VALUE(u.n), 0)) / SUM(entries) * 1e6, 2) AS rate_all,
                ROUND(SUM(serious) / SUM(entries) * 1e6, 3)                 AS rate_serious,
                ANY_VALUE(pandemic_year)                                    AS pandemic

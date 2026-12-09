@@ -143,6 +143,17 @@ Crime counts alone can go back further for the history view.
 3. Station matching combines coordinates and names (see quirks above), never
    either alone. Unresolved crimes count in citywide totals but are not
    assigned to any station. Only complexes with ridership are candidates.
+   Crimes at default points are shared across complexes in proportion to
+   the learned votes (column weight in incidents_matched; every crime's
+   weights add to 1, so crime counts are sums of weights and can be
+   fractional). Giving all of them to the majority sibling had made
+   145 St (1) look extreme and 145 St (A C B D) and Canal St (A C E)
+   unrealistically safe.
+8. Every station carries two reliability flags (data/clean/stations.parquet):
+   pct_from_default_points (share of its crimes placed by votes rather than
+   its own coordinates) and avg_yearly_entries (very low entries, as at
+   Broad Channel, a transfer point, make per-entry rates overstate risk for
+   people passing through). The website must show these, not hide them.
 4. Crime and ridership always use the same time window. The ridership cutoff is
    read from the latest date in data/clean/incidents.parquet, and the join step
    starts both at the first ridership day (2017-01-13), dropping earlier crimes.
@@ -161,7 +172,14 @@ Crime counts alone can go back further for the history view.
   across neighboring hours, and a year trend.
 - Decide explicitly how to treat 2020 and 2021 (pandemic ridership collapse;
   serious crime barely fell while riders did).
-- Validation: train on 2019 to 2024 (or 2017 to 2024), test on 2025.
+- Version 1 (scripts/fit_model.py): train on 2022 to 2024 (post-pandemic
+  riding patterns), test on 2025. Earlier years can be added later as a
+  comparison. Posterior draws are saved as NumPy .npz in data/model/.
+- Every method in the backtest is scaled to the test year's citywide total,
+  so the test measures where and when, not how much overall.
+- The model was checked on synthetic data with known station effects before
+  real use (it recovered them: correlation 0.96, calibration 92%).
+- Validation: train on past years, test on the next year.
   Compare against a baseline (historical average rate per station and hour).
   Report held-out log likelihood and calibration of 90% intervals.
   If the model barely beats the baseline, say so.
@@ -178,6 +196,21 @@ Crime counts alone can go back further for the history view.
   station-hours, so about 4% of station-hours are absent (likely zero-entry
   hours, the 2020 to 2021 overnight closures, and stations closed or not yet
   open). Absent means zero entries, not missing data; handle in the join.
+- data/clean/incidents_matched.parquet: 59,716 rows, about 99.2% placed at a
+  station complex, about 490 unresolved (district offices, generic names at
+  default points). 129 default coordinate points. 86 STREET splits across six
+  86 St complexes by transit district.
+- Model v1 (crimes, train 2022 to 2024, test 2025, 4 chains x 1000 draws,
+  about 110 minutes on Ishaan's Mac): max r_hat 1.006, min ess_bulk 984,
+  0 divergences. Backtest log likelihood vs hour only: model +884,
+  raw station x hour -8,721. Station 2025 totals inside 90% ranges: 90% of
+  424 stations. Typical station factor 1.88 (90% range 1.80 to 1.96) after
+  hour of week. Hour of day relative to average hour: 02:00 about 11.6,
+  08:00 about 0.45.
+- Model v2 (same model; sufficient statistics, centered parameters, direct
+  random-walk prior): 21 seconds instead of 6,647, 15 gradient evaluations
+  per draw instead of up to 1,023. Same results: +884.3, calibration 89%,
+  station factor 1.87, min ess_bulk 3,622, max r_hat 1.006.
 If a rebuild differs a lot from these, investigate before moving on.
 
 ## Known limitations (must appear in the write-up)
@@ -190,6 +223,9 @@ If a rebuild differs a lot from these, investigate before moving on.
 
 ## Status
 Update this line as steps finish.
-Done: fetch, inspect, clean complaints; fetch and verify ridership.
-Next: station matching by coordinates, join crime with ridership, Pandera
-checks, model, backtest, frontend, GitHub Actions.
+Done: fetch, inspect, clean complaints; fetch and verify ridership; station
+matching; join into per-station, per-hour-of-week rates; model v1 with
+backtest; model v2 (fast); serious-tier model; first exploration, which
+found the winner-takes-all matching artifact (now fixed by shared weights).
+Next: rerun match, rates, both models and exploration with weights; Pandera
+checks; frontend; GitHub Actions.
