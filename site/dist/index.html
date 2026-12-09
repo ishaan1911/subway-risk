@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>NYC subway: risk per ride</title>
+    <meta name="description" content="Reported victim crimes per million subway entries, by station and hour, with honest uncertainty." />
+    <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect x='6' y='14' width='5' height='14' rx='1' fill='%234fb3ff'/><rect x='13.5' y='6' width='5' height='22' rx='1' fill='%23ff5a4e'/><rect x='21' y='10' width='5' height='18' rx='1' fill='%23ff9f45'/></svg>" />
+    <script type="module" crossorigin src="./assets/index-B1scTXvR.js"></script>
+    <link rel="stylesheet" crossorigin href="./assets/index-CzmjAIIS.css">
+  </head>
+  <body data-view="map">
+    <div id="map"></div>
+
+    <aside class="panel" aria-label="Controls">
+      <div class="panel-head">
+        <h1>NYC subway: risk per ride</h1>
+        <button id="collapse" class="icon" aria-label="Show or hide the panel">☰</button>
+      </div>
+      <nav class="nav">
+        <a href="#/" data-view="map" class="on">Map</a>
+        <a href="#/plan" data-view="plan">Plan a trip</a>
+        <a href="#/about" data-view="about">How we know</a>
+      </nav>
+      <div class="panel-body">
+        <p class="sub">Reported victim crimes per million station entries, by station and hour of the week.</p>
+        <datalist id="search-list"></datalist>
+        <input id="search" class="search" list="search-list" placeholder="Find a station" autocomplete="off" />
+        <div class="row tiers">
+          <button data-tier="all" class="on">All victim crimes</button>
+          <button data-tier="serious">Serious only</button>
+        </div>
+        <label class="row">Day
+          <select id="day">
+            <option value="1">Monday</option><option value="2">Tuesday</option><option value="3">Wednesday</option>
+            <option value="4">Thursday</option><option value="5">Friday</option><option value="6">Saturday</option>
+            <option value="0">Sunday</option>
+          </select>
+        </label>
+        <div class="when" id="hour-label"></div>
+        <input id="hour" type="range" min="0" max="23" step="1" aria-label="Hour of day" />
+        <div class="ticks"><span>12am</span><span>6am</span><span>12pm</span><span>6pm</span><span>11pm</span></div>
+        <div class="row">
+          <button id="play">Play 24 hours</button>
+          <button id="flat">Flat view</button>
+        </div>
+        <p class="city" id="city-rate">Loading…</p>
+        <div class="legend">
+          <span><i class="cat-well-above"></i>well above</span><span><i class="cat-above"></i>above</span>
+          <span><i class="cat-around"></i>around</span><span><i class="cat-below"></i>below</span>
+          <span><i class="cat-well-below"></i>well below</span>
+        </div>
+        <p class="fine">Height: risk per ride at the chosen hour. Color: the station compared with the city over a
+          typical week. See-through: lower confidence. Arrow keys change the hour.</p>
+        <p class="fine" id="data-note"></p>
+      </div>
+    </aside>
+
+    <aside id="drawer" class="drawer" hidden aria-live="polite"></aside>
+    <section id="about" class="about" hidden></section>
+
+    <div id="loading" class="loading"><div class="spinner"></div><p>Starting the in-browser database…</p></div>
+  </body>
+</html>

@@ -1,0 +1,26 @@
+{
+  "name": "subway-risk-site",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview"
+  },
+  "dependencies": {
+    "@deck.gl/core": "9.4.2",
+    "@deck.gl/layers": "9.4.2",
+    "@deck.gl/mapbox": "9.4.2",
+    "@duckdb/duckdb-wasm": "1.33.1-dev57.0",
+    "@observablehq/plot": "0.6.19",
+    "@protomaps/basemaps": "5.7.2",
+    "apache-arrow": "21.2.0",
+    "maplibre-gl": "5.24.1",
+    "pmtiles": "4.5.0"
+  },
+  "devDependencies": {
+    "typescript": "7.0.2",
+    "vite": "8.4.2"
+  }
+}

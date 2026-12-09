@@ -1,0 +1,139 @@
+# Weekly rebuild: fetch new data, run the whole pipeline with every check,
+# build the site, and publish it to GitHub Pages.
+#
+# Safety: publishing is a separate job that runs only if the build job
+# succeeded. If any download, validation or model check fails, nothing is
+# published, the live site keeps last week's good version, and GitHub emails
+# the repository owner about the failed run.
+#
+# Needs (repository settings, once):
+#   Secrets and variables > Actions > secret SOCRATA_APP_TOKEN
+#   Pages > Build and deployment > Source: GitHub Actions
+
+name: Rebuild and publish
+
+on:
+  schedule:
+    - cron: "17 9 * * 1"     # Mondays 09:17 UTC (off the hour: scheduled runs on :00 are often delayed)
+  workflow_dispatch:          # "Run workflow" button for rebuilds on demand
+
+permissions:
+  contents: read
+
+# Never run two rebuilds at once (they would fight over the cache and the site).
+concurrency:
+  group: rebuild
+  cancel-in-progress: false
+
+env:
+  PMTILES_IMAGE: protomaps/go-pmtiles:v1.30.1
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    permissions:
+      contents: read
+      actions: write          # for the keepalive step at the end
+    env:
+      SOCRATA_APP_TOKEN: ${{ secrets.SOCRATA_APP_TOKEN }}
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Check the app token is set
+        run: |
+          if [ -z "$SOCRATA_APP_TOKEN" ]; then
+            echo "::error::Repository secret SOCRATA_APP_TOKEN is missing (Settings > Secrets and variables > Actions)."
+            exit 1
+          fi
+
+      # Raw downloads persist between runs, so each week fetches only what
+      # is new. Cache entries cannot be overwritten, so each run saves a new
+      # one and the next run restores the most recent. If the cache is ever
+      # evicted, the fetch scripts simply download everything again.
+      - name: Restore raw downloads
+        uses: actions/cache@v5
+        with:
+          path: data/raw
+          key: raw-${{ github.run_id }}
+          restore-keys: raw-
+
+      # The basemap changes slowly, so it is rebuilt once a month.
+      - name: Month for the basemap cache
+        id: month
+        run: echo "month=$(date -u +%Y-%m)" >> "$GITHUB_OUTPUT"
+      - name: Restore basemap
+        id: basemap
+        uses: actions/cache@v5
+        with:
+          path: site/public/data/nyc.pmtiles
+          key: basemap-${{ steps.month.outputs.month }}
+
+      - name: Install uv
+        run: |
+          curl -LsSf https://astral.sh/uv/install.sh | sh
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Install Python packages (exact versions from uv.lock)
+        run: uv sync --locked
+
+      - name: Run the pipeline (stops at the first failed check)
+        run: uv run scripts/run_pipeline.py
+
+      - name: Build the basemap
+        if: steps.basemap.outputs.cache-hit != 'true'
+        env:
+          PMTILES: docker run --rm -v ${{ github.workspace }}:/work -w /work ${{ env.PMTILES_IMAGE }}
+        run: |
+          bash scripts/setup_basemap.sh
+          sudo chown "$(id -u):$(id -g)" site/public/data/nyc.pmtiles
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: site/package-lock.json
+
+      - name: Build the site
+        working-directory: site
+        run: |
+          npm ci
+          npm run build
+
+      - name: Check the build has everything the site loads
+        run: |
+          for f in stations station_hours city_hours station_blocks; do
+            test -s "site/dist/data/$f.arrow" || { echo "::error::missing site/dist/data/$f.arrow"; exit 1; }
+          done
+          test -s site/dist/data/summary.json || { echo "::error::missing summary.json"; exit 1; }
+          test "$(head -c 7 site/dist/data/nyc.pmtiles)" = "PMTiles" || { echo "::error::basemap missing or not a PMTiles file"; exit 1; }
+          du -sh site/dist
+          echo "Data through: $(python3 -c "import json; print(json.load(open('site/dist/data/summary.json'))['data_through'])")"
+
+      - uses: actions/configure-pages@v6
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: site/dist
+
+      # In a public repository GitHub switches off scheduled workflows after
+      # 60 days without repository activity. Enabling the workflow through the
+      # API counts as activity and restarts that clock, without dummy commits.
+      - name: Keep the weekly schedule alive
+        if: github.event_name == 'schedule'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api -X PUT "repos/${{ github.repository }}/actions/workflows/rebuild.yml/enable"
+
+  deploy:
+    needs: build              # only after every check in build has passed
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v5

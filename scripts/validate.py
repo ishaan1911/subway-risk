@@ -166,23 +166,30 @@ def stage_model() -> None:
             check(f"{outcome}: backtest results exist", False, f"{path} missing")
             continue
         r = json.loads(path.read_text())
-        d = r.get("diagnostics", {})
-        check(f"{outcome}: r_hat below 1.01", d.get("max_r_hat", 9) < 1.01, f"{d.get('max_r_hat', float('nan')):.3f}")
-        check(f"{outcome}: effective samples above 400", d.get("min_ess_bulk", 0) > 400, f"{d.get('min_ess_bulk', float('nan')):.0f}")
-        check(f"{outcome}: no divergences", d.get("divergences", 1) == 0, f"{d.get('divergences')}")
+        fits = {f"published {r.get('chosen_model')}": r.get("diagnostics", {}),
+                **{f"backtest {k}": d for k, d in r.get("backtest_diagnostics", {}).items()}}
+        for label, d in fits.items():
+            ok = d.get("max_r_hat", 9) < 1.01 and d.get("min_ess_bulk", 0) > 400 and d.get("divergences", 1) == 0
+            check(f"{outcome}: sampler healthy ({label})", ok,
+                  f"r_hat {d.get('max_r_hat', float('nan')):.3f}, ESS {d.get('min_ess_bulk', float('nan')):.0f}, "
+                  f"divergences {d.get('divergences')}")
         ll = r["log_likelihood"]
-        check(f"{outcome}: model beats 'hour only' on the held-out year",
+        check(f"{outcome}: chosen model beats 'hour only' on the held-out year",
               ll["bayesian_model"] > ll["hour_only"], f"{ll['bayesian_model'] - ll['hour_only']:+.1f}")
         cov = r["station_total_coverage_90"]
         check(f"{outcome}: 90% ranges cover 80% to 97% of stations", 0.80 <= cov <= 0.97, f"{cov:.0%}")
 
-        rates = df(f"SELECT rate_mid, rate_lo, rate_hi FROM read_parquet('data/model/station_hour_rates_{outcome}.parquet')")
-        run_schema(f"station_hour_rates_{outcome}", pa.DataFrameSchema({
-            "rate_mid": pa.Column(float, pa.Check.gt(0)),
-            "rate_lo": pa.Column(float, pa.Check.gt(0)),
-            "rate_hi": pa.Column(float, pa.Check.gt(0)),
-        }, checks=[pa.Check(lambda d: (d["rate_lo"] <= d["rate_mid"]) & (d["rate_mid"] <= d["rate_hi"]),
-                            name="lo <= mid <= hi")]), rates)
+        ordered = [pa.Check(lambda d: (d["lo"] <= d["mid"]) & (d["mid"] <= d["hi"]), name="lo <= mid <= hi")]
+        positive = {c: pa.Column(float, pa.Check.gt(0)) for c in ("mid", "lo", "hi")}
+        rates = df(f"""SELECT rate_mid AS mid, rate_lo AS lo, rate_hi AS hi
+                       FROM read_parquet('data/model/station_hour_rates_{outcome}.parquet')""")
+        run_schema(f"station_hour_rates_{outcome}", pa.DataFrameSchema(positive, checks=ordered), rates)
+        factors = df(f"""SELECT factor AS mid, factor_lo AS lo, factor_hi AS hi, p_above
+                         FROM read_parquet('data/model/station_factors_{outcome}.parquet')""")
+        run_schema(f"station_factors_{outcome}", pa.DataFrameSchema(
+            {**positive, "p_above": pa.Column(float, pa.Check.in_range(0, 1))}, checks=ordered), factors)
+        n_city = con.sql(f"SELECT COUNT(*) FROM read_parquet('data/model/city_hour_rates_{outcome}.parquet')").fetchall()[0][0]
+        check(f"{outcome}: citywide rate for all 168 hours of the week", n_city == 168, f"{n_city} rows")
 
 
 STAGES = {"clean": stage_clean, "match": stage_match, "rates": stage_rates, "model": stage_model}

@@ -8,8 +8,12 @@ cheap for the server. It retries on timeouts and skips pages that were
 already saved, so you can stop it and rerun it safely.
 
 Each year folder also stores the exact query that produced it
-(_query.txt). If the query changes, that year's old pages are thrown
-away and downloaded again, so stale data can never be mixed in.
+(_query.txt), together with when NYPD last updated the dataset. If either
+changes, that year's old pages are thrown away and downloaded again, so
+stale data can never be mixed in, and new data is picked up when NYPD
+publishes it (the current-year dataset grows every quarter; the historic
+one is republished about once a year, sometimes with corrections). Weekly
+runs where nothing was published download nothing.
 """
 
 import os
@@ -21,6 +25,8 @@ import urllib.parse
 import urllib.request
 from datetime import date
 from pathlib import Path
+
+import json
 
 import certifi
 
@@ -60,6 +66,29 @@ def where_for_year(year: int) -> str:
     )
 
 
+_versions: dict[str, str] = {}
+
+
+def dataset_version(dataset: str) -> str:
+    """When the publisher last changed the rows (Socrata metadata). If the
+    metadata cannot be read, return today's date: that forces a fresh
+    download, which is slower but never stale."""
+    if dataset not in _versions:
+        dataset_id = dataset.rsplit("/", 1)[-1].removesuffix(".csv")
+        url = f"https://data.cityofnewyork.us/api/views/{dataset_id}.json"
+        request = urllib.request.Request(url)
+        if APP_TOKEN:
+            request.add_header("X-App-Token", APP_TOKEN)
+        try:
+            with urllib.request.urlopen(request, timeout=60, context=SSL_CONTEXT) as resp:
+                updated = json.loads(resp.read()).get("rowsUpdatedAt")
+            _versions[dataset] = f"rows updated {updated}" if updated else f"unknown, checked {date.today()}"
+        except (TimeoutError, urllib.error.URLError, ValueError) as err:
+            print(f"  could not read metadata for {dataset_id} ({err}); downloading fresh")
+            _versions[dataset] = f"unknown, checked {date.today()}"
+    return _versions[dataset]
+
+
 def fetch_page(dataset: str, where: str, offset: int) -> bytes:
     params = {
         "$where": where,
@@ -90,14 +119,14 @@ def fetch_page(dataset: str, where: str, offset: int) -> bytes:
 def fetch_year(year: int) -> None:
     dataset = dataset_for_year(year)
     where = where_for_year(year)
-    query_id = f"{dataset}\n{where}\n"
+    query_id = f"{dataset}\n{where}\n{dataset_version(dataset)}\n"
 
     year_dir = OUT_DIR / str(year)
     query_file = year_dir / "_query.txt"
     if year_dir.exists():
         saved = query_file.read_text() if query_file.exists() else None
         if saved != query_id:
-            print(f"{year}: saved pages came from a different query, re-downloading")
+            print(f"{year}: query changed or NYPD published an update, re-downloading")
             shutil.rmtree(year_dir)
     year_dir.mkdir(parents=True, exist_ok=True)
     query_file.write_text(query_id)

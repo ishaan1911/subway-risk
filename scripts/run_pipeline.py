@@ -26,6 +26,7 @@ STEPS = [
     ("",       ["fit_model.py"]),
     ("",       ["fit_model.py", "--serious"]),
     ("",       ["validate.py", "--stage", "model"]),
+    ("",       ["export_site_data.py"]),
 ]
 
 
