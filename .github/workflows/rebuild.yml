@@ -1,3 +1,4 @@
+
 # Weekly rebuild: fetch new data, run the whole pipeline with every check,
 # build the site, and publish it to GitHub Pages.
 #
@@ -31,12 +32,16 @@ env:
 jobs:
   build:
     runs-on: ubuntu-24.04
-    timeout-minutes: 150
+    timeout-minutes: 330      # GitHub's hard limit is 360; the first run downloads everything
     permissions:
       contents: read
       actions: write          # for the keepalive step at the end
     env:
       SOCRATA_APP_TOKEN: ${{ secrets.SOCRATA_APP_TOKEN }}
+      # Print each line as it happens. Without this, Python holds output in a
+      # buffer when it is not writing to a terminal, so a long download shows
+      # nothing in the log until it ends and looks stuck.
+      PYTHONUNBUFFERED: "1"
     steps:
       - uses: actions/checkout@v6
 
@@ -51,8 +56,12 @@ jobs:
       # is new. Cache entries cannot be overwritten, so each run saves a new
       # one and the next run restores the most recent. If the cache is ever
       # evicted, the fetch scripts simply download everything again.
+      # Restore and save are separate steps on purpose: a combined cache step
+      # saves only when the whole job succeeds, so a run that failed or timed
+      # out would throw away everything it downloaded and the next run would
+      # start from zero again.
       - name: Restore raw downloads
-        uses: actions/cache@v5
+        uses: actions/cache/restore@v5
         with:
           path: data/raw
           key: raw-${{ github.run_id }}
@@ -78,7 +87,15 @@ jobs:
         run: uv sync --locked
 
       - name: Run the pipeline (stops at the first failed check)
+        timeout-minutes: 300    # below the job limit, so the save step below still gets to run
         run: uv run scripts/run_pipeline.py
+
+      - name: Save raw downloads (even if the pipeline failed)
+        if: always() && hashFiles('data/raw/**') != ''
+        uses: actions/cache/save@v5
+        with:
+          path: data/raw
+          key: raw-${{ github.run_id }}
 
       - name: Build the basemap
         if: steps.basemap.outputs.cache-hit != 'true'
