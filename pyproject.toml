@@ -6,10 +6,14 @@ readme = "README.md"
 authors = [
     { name = "ishaan1911", email = "ishaanparekh33@gmail.com" }
 ]
-requires-python = ">=3.14"
+requires-python = ">=3.13"
 dependencies = [
+    "arviz",
     "certifi>=2026.11.20",
     "duckdb>=2.0.1",
+    "llvmlite<=0.45",
+    "nutpie",
+    "pymc",
 ]
 
 [project.scripts]
