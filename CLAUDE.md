@@ -51,14 +51,24 @@ scripts/                 pipeline steps, run in order
   inspect_round2.py      follow-up inspection (read only)
   clean_complaints.py    raw to data/clean/incidents.parquet
   fetch_ridership.py     MTA entries per station per hour, weekly requests, to
-                         data/raw/ridership/<year>/<week>.parquet; --coverage checks gaps
+                         data/raw/ridership/<year>/<week>.parquet; --verify, --coverage
+  match_stations.py      crimes to station complexes (two passes, shared weights)
+  build_rates.py         station x year x day x hour table, stations.parquet with flags
+  fit_model.py           Bayesian model plus backtest (--serious for the serious tier)
+  explore_results.py     read station results with caveats (internal)
+  check_suspects.py      diagnostics for suspicious station results (internal)
+  validate.py            Pandera and cross-table checks per stage; exit 1 on failure
+  run_pipeline.py        runs every step in order with checks between (--no-fetch)
+config/station_overrides.csv   hand-checked NYPD name to complex fixes, with reasons
 data/                    gitignored; rebuilt by running the scripts
   raw/                   downloads exactly as received; never edited
   clean/                 outputs of cleaning steps (Parquet)
 docs/decisions/          one short note per major decision
 ```
-Run any step with `uv run scripts/<name>.py`. New pipeline steps follow the same
-pattern: read from raw or clean, write Parquet to clean, print checks at the end.
+Run any step with `uv run scripts/<name>.py`, or everything with
+`uv run scripts/run_pipeline.py --no-fetch`. New pipeline steps follow the
+same pattern: read from raw or clean, write Parquet to clean, print checks,
+and add their rules to validate.py so the pipeline stops on bad output.
 
 ## Data sources
 | Data | Portal | Dataset id | Notes |
@@ -196,10 +206,10 @@ Crime counts alone can go back further for the history view.
   station-hours, so about 4% of station-hours are absent (likely zero-entry
   hours, the 2020 to 2021 overnight closures, and stations closed or not yet
   open). Absent means zero entries, not missing data; handle in the join.
-- data/clean/incidents_matched.parquet: 59,716 rows, about 99.2% placed at a
-  station complex, about 490 unresolved (district offices, generic names at
-  default points). 129 default coordinate points. 86 STREET splits across six
-  86 St complexes by transit district.
+- data/clean/incidents_matched.parquet (with shared weights): 59,716 crimes,
+  64,175 rows, every crime's weights add to 1. 148 unresolved (mostly
+  district offices). 129 default coordinate points. Placed crimes in the
+  rates window: 59,393. 86 STREET splits across six 86 St complexes.
 - Model v1 (crimes, train 2022 to 2024, test 2025, 4 chains x 1000 draws,
   about 110 minutes on Ishaan's Mac): max r_hat 1.006, min ess_bulk 984,
   0 divergences. Backtest log likelihood vs hour only: model +884,
@@ -211,6 +221,15 @@ Crime counts alone can go back further for the history view.
   random-walk prior): 21 seconds instead of 6,647, 15 gradient evaluations
   per draw instead of up to 1,023. Same results: +884.3, calibration 89%,
   station factor 1.87, min ess_bulk 3,622, max r_hat 1.006.
+- Current baseline (v2 with shared weights), all victim crimes: +839.1 vs
+  hour only, calibration 89%, station factor 1.85; 126 stations clearly
+  above, 123 clearly below, 176 indistinguishable. Serious: +181.8,
+  calibration 94%, station factor 2.21. Sampling about 15 seconds each.
+- Known residual issues: some busy Manhattan stations look implausibly
+  safe (Canal St A C E: about 2 crimes in three years on 4.1 million
+  entries a year; Cathedral Pkwy C B), most likely because NYPD rarely
+  places crimes at them, not because they are safe. Low-entry stations
+  (Broad Channel, Rockaway A stops) look riskier per entry than they are.
 If a rebuild differs a lot from these, investigate before moving on.
 
 ## Known limitations (must appear in the write-up)
@@ -227,5 +246,5 @@ Done: fetch, inspect, clean complaints; fetch and verify ridership; station
 matching; join into per-station, per-hour-of-week rates; model v1 with
 backtest; model v2 (fast); serious-tier model; first exploration, which
 found the winner-takes-all matching artifact (now fixed by shared weights).
-Next: rerun match, rates, both models and exploration with weights; Pandera
-checks; frontend; GitHub Actions.
+Pandera checks and run_pipeline.py done. Next: frontend (static site), then
+GitHub Actions, then write-up and decision notes.

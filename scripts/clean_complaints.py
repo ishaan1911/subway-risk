@@ -65,8 +65,8 @@ def main() -> None:
                 law_cat_cd                                  AS severity,
                 CASE WHEN ky_cd IN ({sql_list(SERIOUS)})
                      THEN 'serious' ELSE 'other' END        AS tier,
-                station_name                                AS nypd_station_name,
-                transit_district,
+                NULLIF(station_name, '(null)')              AS nypd_station_name,  -- NYPD's text '(null)' becomes a real NULL
+                NULLIF(transit_district, '(null)')          AS transit_district,
                 TRY_CAST(latitude AS DOUBLE)                AS lat,
                 TRY_CAST(longitude AS DOUBLE)               AS lon
                 -- Deliberately not kept: victim and suspect demographics.

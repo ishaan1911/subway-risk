@@ -163,8 +163,9 @@ def main() -> None:
     print(f"sampling took {time.time() - start:.0f}s")
     save_draws(trace, station_ids)
 
-    diagnostics(trace)
+    diag = diagnostics(trace)
     results = backtest(trace, train, test, station_ids)
+    results["diagnostics"] = diag
     describe(trace, con, station_ids)
     (OUT_DIR / f"backtest_{OUTCOME}.json").write_text(json.dumps(results, indent=2))
     export_rates(trace, station_ids)
@@ -180,7 +181,7 @@ def save_draws(trace, station_ids) -> None:
     )
 
 
-def diagnostics(trace) -> None:
+def diagnostics(trace) -> dict:
     print("\n=== Can we trust the sampler? ===")
     summ = az.summary(trace, var_names=["baseline", "sigma_station", "sigma_step", "year_effect",
                                         "station_effect", "how_effect"])
@@ -191,6 +192,8 @@ def diagnostics(trace) -> None:
     ok = summ["r_hat"].max() < 1.01 and summ["ess_bulk"].min() > 400 and divergences == 0
     print("Diagnostics look healthy." if ok else
           "WARNING: diagnostics are not clean. Do not trust the results until this is fixed.")
+    return {"max_r_hat": float(summ["r_hat"].max()), "min_ess_bulk": float(summ["ess_bulk"].min()),
+            "divergences": divergences}
 
 
 def posterior(trace, name):

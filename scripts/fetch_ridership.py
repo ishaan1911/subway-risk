@@ -254,6 +254,7 @@ def verify() -> None:
     print(f"unexpected:     {len(extra)} {[str(p) for p in extra[:10]]}")
     if missing or stale or empty:
         print("Not complete: rerun uv run scripts/fetch_ridership.py")
+        sys.exit(1)  # so automation stops here
     else:
         print("All weeks downloaded with the current query.")
 
