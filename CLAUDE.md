@@ -13,19 +13,6 @@ to be more alert. If they mostly do not, that is the finding, reported honestly.
 Audience: riders, and senior engineers or hiring managers reading the write-up.
 Every decision should be explainable in one or two sentences.
 
-## How to work with me (Ishaan)
-I am building this to learn DuckDB, Bayesian modeling, and the frontend stack.
-- Before introducing a new concept or tool, ask what I already know about it.
-- Explain the why behind each step briefly. Prefer reasoning over recipes.
-- Guide me to write code when I ask to learn; write it for me when I ask for it.
-  When you write code, walk me through the important lines.
-- When something fails, help me read the error (bottom of the traceback first)
-  before giving the fix.
-- Test or at least syntax-check code before handing it over.
-- Flag data surprises immediately; never quietly work around them.
-- Never use em dashes or en dashes in anything you write (code comments, docs,
-  messages). Use commas, colons, or separate sentences.
-
 ## Stack (decided; do not change without asking)
 | Layer | Choice | Why |
 |---|---|---|
@@ -34,7 +21,7 @@ I am building this to learn DuckDB, Bayesian modeling, and the frontend stack.
 | Data checks | Pandera | Bad data fails the build instead of shipping wrong risk numbers |
 | Model | PyMC + nutpie, ArviZ | Hierarchical Poisson with ridership exposure, uncertainty ranges, fast sampling |
 | Frontend | Vite + TypeScript | Thin, so effort goes to the model |
-| In-browser data | DuckDB-WASM | SQL in the browser against static Parquet, no backend |
+| In-browser data | DuckDB-WASM | SQL in the browser against small Arrow files, no backend |
 | Map | MapLibre + Protomaps PMTiles, deck.gl | Self-hosted basemap, no API keys or usage limits |
 | Charts | Observable Plot | Heatmaps and backtest charts |
 | Build and deploy | GitHub Actions to GitHub Pages | Weekly rebuild, $0 hosting |
@@ -102,7 +89,6 @@ and add their rules to validate.py so the pipeline stops on bad output.
 | MTA Subway Stations and Complexes | data.ny.gov | 5f5g-n3cz | One row per complex (445): complex_id, stop_name, display_name, constituent_station_names, latitude, longitude |
 
 Per-ride analysis covers 2017 onward because hourly ridership starts in 2017.
-Crime counts alone can go back further for the history view.
 
 ## Known data quirks (verified by inspection; do not rediscover)
 - NYPD writes missing values as the literal text `(null)`, not SQL NULL.
@@ -117,8 +103,8 @@ Crime counts alone can go back further for the history view.
   expected). Hourly bins are fine; neighboring hours should share information
   in the model. Exact midnight is not a default value (only 0.35% of rows).
 - NYPD `station_name` merges different stations (for example "125 STREET" is
-  four separate stations on different lines). Never match stations by name.
-  Match by latitude and longitude to the nearest MTA station.
+  four separate stations on different lines), so names alone cannot place a
+  crime. See the two-pass matching below.
 - Coordinates appear to point at the station rather than the exact spot, but
   about 130 points are shared defaults (transit district offices and
   placeholders), each carrying many unrelated station names. One Manhattan
@@ -225,8 +211,9 @@ Crime counts alone can go back further for the history view.
 - Hierarchical Poisson: incidents ~ Poisson(entries x rate), with log rate built
   from a station effect (partially pooled), an hour-of-week effect smoothed
   across neighboring hours, and a year trend.
-- Decide explicitly how to treat 2020 and 2021 (pandemic ridership collapse;
-  serious crime barely fell while riders did).
+- 2020 and 2021 (pandemic ridership collapse; serious crime barely fell while
+  riders did) are excluded from training: models learn from 2022 on, the
+  subway as it runs now. They still appear in the yearly trend on the site.
 - Version 1 (scripts/fit_model.py): train on 2022 to 2024 (post-pandemic
   riding patterns), test on 2025. Earlier years can be added later as a
   comparison. Posterior draws are saved as NumPy .npz in data/model/.
@@ -267,9 +254,9 @@ Crime counts alone can go back further for the history view.
   hours, the 2020 to 2021 overnight closures, and stations closed or not yet
   open). Absent means zero entries, not missing data; handle in the join.
 - data/clean/incidents_matched.parquet (with shared weights): 59,716 crimes,
-  64,175 rows, every crime's weights add to 1. 148 unresolved (mostly
+  64,175 rows, every crime's weights add to 1. 91 unresolved (mostly
   district offices). 129 default coordinate points. Placed crimes in the
-  rates window: 59,393. 86 STREET splits across six 86 St complexes.
+  rates window: 59,450. 86 STREET splits across six 86 St complexes.
 - Model v1 (crimes, train 2022 to 2024, test 2025, 4 chains x 1000 draws,
   about 110 minutes on Ishaan's Mac): max r_hat 1.006, min ess_bulk 984,
   0 divergences. Backtest log likelihood vs hour only: model +884,
@@ -281,7 +268,7 @@ Crime counts alone can go back further for the history view.
   random-walk prior): 21 seconds instead of 6,647, 15 gradient evaluations
   per draw instead of up to 1,023. Same results: +884.3, calibration 89%,
   station factor 1.87, min ess_bulk 3,622, max r_hat 1.006.
-- Current baseline (v2 with shared weights), all victim crimes: +839.1 vs
+- Previous baseline (v2 with shared weights, before v3), all victim crimes: +839.1 vs
   hour only, calibration 89%, station factor 1.85; 126 stations clearly
   above, 123 clearly below, 176 indistinguishable. Serious: +181.8,
   calibration 94%, station factor 2.21. Sampling about 15 seconds each.
@@ -365,6 +352,7 @@ found the winner-takes-all matching artifact (now fixed by shared weights).
 Pandera checks and run_pipeline.py done. Site steps 1 to 5 done: data path,
 3D map, station page (#/station/<id>), trip planner (#/plan/<from>/<to>),
 "How we know" page (#/about). Model v3 (additive vs shape, chosen by the
-held-out year) run on real data; baselines recorded above. GitHub Actions workflow written
-(.github/workflows/rebuild.yml); next: first run on GitHub, then the
-write-up, README and decision notes.
+held-out year) run on real data; baselines recorded above. Live on GitHub Pages,
+rebuilt weekly by GitHub Actions (a full run takes about 1 hour). README with
+screenshots and four decision notes in docs/decisions/ done. LinkedIn post and
+demo video done.
