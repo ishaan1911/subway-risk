@@ -9,9 +9,7 @@ hourly ridership (about 60,000 crimes and 12.1 billion entries). Every
 estimate comes with an uncertainty range, and the model is tested on a year
 it never saw before any number is published.
 
-<!-- Add a screenshot: save one as docs/screenshot.png, then uncomment.
-![3D map of station risk at Friday 11pm](docs/screenshot.png)
--->
+![3D map of risk per ride by station, Friday 11pm: Grand Central is below the city rate](docs/screenshot.png)
 
 ## The question
 
@@ -102,6 +100,8 @@ flowchart LR
   the last good version online.
 
 ## What the site does
+
+![Flushing-Main St: late nights stand out, an end-of-line effect](docs/station.png)
 
 - **3D map:** one column per station. Height is risk per ride at the chosen
   hour; color compares the station with the city. Play through 24 hours.
